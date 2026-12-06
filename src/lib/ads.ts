@@ -12,18 +12,25 @@ import { playImaPreroll } from '@/lib/ima-preroll.client';
  * - 横幅 / 插屏广告单元已是真实 ID（2026-11-18 AdMob 账号获批后建）：
  *   横幅 ca-app-pub-7387037413649666/7583877822
  *   插屏 ca-app-pub-7387037413649666/1091842852
- * - 点播前贴片：网页端与原生 App 统一走 IMA HTML5 贴片（见 ima-preroll.client），
- *   在 WebView 播放器容器内播，广告播完（或被跳过）自动放行出片。
+ * - 点播前贴片（2026-12-06 用户定）：开始加载时先关横幅，再弹激励插屏
+ *   （ADMOB_REWARDED_INTERSTITIAL_ID，约 20 秒，用户看完点叉关闭）；
+ *   激励插屏拉不到/展示失败时退回 IMA HTML5 贴片（见 ima-preroll.client），
+ *   在 WebView 播放器容器内播，播完（或被跳过）自动放行出片；IMA 也失败
+ *   则直接放行，绝不堵播放。网页端没有 AdMob，原样走 IMA。
  *   2026-11-26 之前原生 App 用 AdMob 全屏插屏（prepareInterstitial /
  *   showInterstitial），但 AdMob 全屏广告没有程序自动关闭，关闭按钮是谷歌
  *   SDK 画的，只能等用户点叉；实测（v15）广告看完后界面不退出、无退出口，
- *   用户被卡住。改走 IMA 后“看完自动出片”，失败/超时也放行，绝不堵播放。
+ *   用户被卡住。激励插屏同样等用户点叉关闭（Dismissed 事件），但它是用户
+ *   主动看完拿奖励的形态，关闭按钮在广告播完后出现；展示回调丢失时有安全
+ *   超时兜底，绝不堵播放。
  *   注意：当前 IMA 用 Google 官方测试 tag（无收益），等 AdSense 获批、配好
  *   真实 VAST tag 后再产生收益；底部横幅仍是真实单元（7583877822），照常计费。
- *   AdMob 插屏单元（1091842852）与激励插屏（6270796156）保留备用，
- *   showInterstitial 函数留作备用，当前贴片不再用它。
- * - 贴片规则：每次点播（打开播放页、切集）都先播 IMA 贴片，播完自动出片；
- *   加载/请求失败或无广告时直接放行。电视端直接放行（AdMob 不支持 Android TV）。
+ *   AdMob 普通插屏单元（1091842852）保留备用，showInterstitial 函数留作备用。
+ * - 播放中横幅：播着的时候横幅不常驻，播放页按随机间隔弹出来一会儿再收回去
+ *   （见 play/page.tsx 的随机循环）；全屏时绝不弹横幅，不遮视频。
+ * - 贴片规则：每次点播（打开播放页、切集）原生端先关横幅、弹激励插屏约 20 秒，
+ *   失败时退回 IMA 贴片；网页端直接走 IMA 贴片；加载/请求失败或无广告时直接
+ *   放行。电视端直接放行（AdMob 不支持 Android TV）。
  * - 2026-11-18 已换成真实单元 ID，USE_TEST_ADS 已改 false；
  *   patch_manifest.py 里的应用 ID 不用动（已是真实的）。
  */
@@ -34,7 +41,7 @@ export const USE_TEST_ADS = false;
 // 真实广告单元 ID（AdMob 后台 kyrinMedia，2026-11-18 建）
 export const ADMOB_BANNER_ID = 'ca-app-pub-7387037413649666/7583877822';
 export const ADMOB_INTERSTITIAL_ID = 'ca-app-pub-7387037413649666/1091842852';
-// 激励插屏真实 ID（2026-11-25 起贴片改普通插屏，该单元停用、ID 保留备用，不删除）
+// 激励插屏真实 ID（2026-12-06 起点播前贴片改走该单元，约 20 秒）
 export const ADMOB_REWARDED_INTERSTITIAL_ID =
   'ca-app-pub-7387037413649666/6270796156';
 // 真实应用 ID（AdMob 后台 kyrinMedia 应用，发布商 pub-7387037413649666），写入 AndroidManifest 用，见 native-updater/patch_manifest.py
@@ -49,6 +56,10 @@ const BANNER_BOTTOM_MARGIN = 0;
 
 // 插屏展示安全超时：防止展示回调丢失时拖住播放
 const INTERSTITIAL_SHOW_TIMEOUT_MS = 180 * 1000;
+// 激励插屏预加载超时：拉不到广告时不拖住播放，退回 IMA 贴片
+const REWARDED_PREPARE_TIMEOUT_MS = 10 * 1000;
+// 激励插屏展示安全超时：防止关闭回调丢失时拖住播放
+const REWARDED_SHOW_TIMEOUT_MS = 120 * 1000;
 
 // ---------------------------------------------------------------------------
 // 管理员免广告：本地口令校验（仅防普通用户；写在客户端代码里的口令防不住反编译）
@@ -212,7 +223,7 @@ export async function showBanner(): Promise<void> {
   }
 }
 
-/** 隐藏横幅（仅管理员免广告时调用） */
+/** 隐藏横幅（管理员免广告、或点播开始加载时调用） */
 export async function hideBanner(): Promise<void> {
   if (!isNativeApp() || !bannerVisible) return;
   try {
@@ -295,8 +306,91 @@ export async function showInterstitial(): Promise<boolean> {
   }
 }
 
+/**
+ * 激励插屏（2026-12-06 起点播前贴片用它）：预加载 → 展示 → 等用户看完点叉关闭
+ * （Dismissed 事件）才算过关。广告本身约 20 秒，播完出现关闭按钮。
+ * 返回 true = 广告已展示且用户已关闭；返回 false = 初始化/加载/展示失败
+ * （调用方退回 IMA 贴片）。与普通插屏一样：show 的 promise 只代表展示出来，
+ * 绝不能拿它当“看完”信号；关闭只能等 Dismissed 事件；安全超时兜底。
+ */
+export async function showRewardInterstitial(): Promise<boolean> {
+  if (!isNativeApp()) return false;
+  if (isAdminNoAds()) return true;
+  const ok = await initAdMob();
+  if (!ok) return false;
+
+  let dismissedHandle: { remove: () => Promise<void> } | null = null;
+  let failedHandle: { remove: () => Promise<void> } | null = null;
+
+  try {
+    const { AdMob, RewardInterstitialAdPluginEvents } = await import(
+      '@capacitor-community/admob'
+    );
+    // 预加载加超时：拉不到广告时直接返回 false，不拖住播放
+    await Promise.race([
+      AdMob.prepareRewardInterstitialAd({
+        adId: ADMOB_REWARDED_INTERSTITIAL_ID,
+        isTesting: USE_TEST_ADS,
+      }),
+      new Promise<never>((_, reject) =>
+        setTimeout(
+          () => reject(new Error('prepare timeout')),
+          REWARDED_PREPARE_TIMEOUT_MS,
+        ),
+      ),
+    ]);
+
+    return await new Promise<boolean>((resolve) => {
+      let settled = false;
+      const cleanup = () => {
+        void dismissedHandle?.remove().catch(() => undefined);
+        void failedHandle?.remove().catch(() => undefined);
+      };
+      const finish = (value: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        cleanup();
+        resolve(value);
+      };
+      // 安全超时：防止关闭回调丢失时拖住播放
+      const timer = setTimeout(
+        () => finish(false),
+        REWARDED_SHOW_TIMEOUT_MS,
+      );
+      void AdMob.addListener(
+        RewardInterstitialAdPluginEvents.Dismissed,
+        () => {
+          finish(true);
+        },
+      ).then((h) => {
+        dismissedHandle = h;
+      });
+      void AdMob.addListener(
+        RewardInterstitialAdPluginEvents.FailedToShow,
+        () => {
+          finish(false);
+        },
+      ).then((h) => {
+        failedHandle = h;
+      });
+      // show 的 promise 在广告展示出来时即 resolve，不代表用户已关闭，
+      // 所以这里只处理 reject（展示失败），不拿 resolve 当过关信号
+      void AdMob.showRewardInterstitialAd().then(
+        () => {
+          /* 已展示，等 Dismissed 事件 */
+        },
+        () => finish(false),
+      );
+    });
+  } catch (err) {
+    console.warn('[ads] 激励插屏展示失败', err);
+    return false;
+  }
+}
+
 // ---------------------------------------------------------------------------
-// 点播前贴片：网页端与原生 App 统一走 IMA 贴片，播完自动出片
+// 点播前贴片：原生端先关横幅、弹激励插屏（失败退回 IMA）；网页端走 IMA，播完自动出片
 // ---------------------------------------------------------------------------
 
 let prerollInFlight: Promise<boolean> | null = null;
@@ -305,11 +399,11 @@ let prerollInFlight: Promise<boolean> | null = null;
  * 点播前贴片主入口：每次点播（打开播放页、切集、自动连播）都先过广告关。
  * - 管理员免广告：直接放行。
  * - 电视端（isTV）：直接放行（AdMob 不支持 Android TV，没有广告可弹）。
- * - 网页端与原生 App：统一走 IMA HTML5 贴片（Ad Manager 视频广告），
- *   在播放器容器内播，广告播完（或被跳过）自动放行出片；请求失败、无广告、
- *   超时时也放行，绝不堵死播放（等真实 tag 配好再收紧）。
- *   原生 App 之前用 AdMob 全屏插屏，因 SDK 不给程序关闭、实测看完卡住，
- *   2026-11-26 起改走 IMA；底部横幅仍是 AdMob 真实单元，不受影响。
+ * - 原生 App：开始加载时先关横幅，再弹激励插屏约 20 秒（用户看完点叉关闭）；
+ *   激励广告拉不到或展示失败时退回 IMA 贴片。
+ * - 网页端：直接走 IMA HTML5 贴片（Ad Manager 视频广告），在播放器容器内播，
+ *   广告播完（或被跳过）自动放行出片；请求失败、无广告、超时时也放行，
+ *   绝不堵死播放（等真实 tag 配好再收紧）。
  * 参数 videoWrap：IMA 贴片的挂载容器（播放器外层 relative 容器）。
  * 返回 true = 可以开始播放（失败也放行）。
  */
@@ -320,8 +414,14 @@ export async function playWithPrerollAd(
   if (isTV()) return true;
   if (prerollInFlight) return prerollInFlight;
   const run = (async (): Promise<boolean> => {
-    // 网页端与原生 App 统一走 IMA 贴片：播完自动出片；失败/超时也放行。
-    // 不再用 AdMob 全屏插屏——SDK 不给程序关闭，实测看完卡住无退出口。
+    // 原生 App：开始加载时先关横幅，再弹激励插屏约 20 秒；激励广告拉不到
+    // 或展示失败时退回 IMA 贴片。网页端没有 AdMob，直接走 IMA。
+    if (isNativeApp()) {
+      await hideBanner();
+      const rewardedOk = await showRewardInterstitial();
+      if (rewardedOk) return true;
+      console.warn('[ads] 激励插屏未播出，退回 IMA 贴片');
+    }
     try {
       const result = await playImaPreroll(videoWrap ?? null);
       if (result === 'failed') {

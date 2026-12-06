@@ -10,9 +10,15 @@ import { UserMenu } from './UserMenu';
 interface PageLayoutProps {
   children: React.ReactNode;
   activePath?: string;
+  /** 播放时隐藏移动端底部导航（播放页传 isPlaying） */
+  hideBottomNav?: boolean;
 }
 
-const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
+const PageLayout = ({
+  children,
+  activePath = '/',
+  hideBottomNav = false,
+}: PageLayoutProps) => {
   return (
     <div className='w-full min-h-screen'>
       {/* 移动端头部 */}
@@ -56,12 +62,14 @@ const PageLayout = ({ children, activePath = '/' }: PageLayoutProps) => {
         </div>
       </div>
 
-      {/* 移动端底部导航 */}
-      <div className='md:hidden'>
-        <Suspense fallback={null}>
-          <MobileBottomNav activePath={activePath} />
-        </Suspense>
-      </div>
+      {/* 移动端底部导航（播放时隐藏） */}
+      {!hideBottomNav && (
+        <div className='md:hidden'>
+          <Suspense fallback={null}>
+            <MobileBottomNav activePath={activePath} />
+          </Suspense>
+        </div>
+      )}
     </div>
   );
 };

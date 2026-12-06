@@ -9,7 +9,7 @@ import { Heart } from 'lucide-react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { Suspense, useEffect, useRef, useState } from 'react';
 
-import { playWithPrerollAd } from '@/lib/ads';
+import { hideBanner, playWithPrerollAd, showBanner } from '@/lib/ads';
 import { loadDanmuku, saveDanmuku } from '@/lib/danmuku.client';
 import {
   deleteFavorite,
@@ -204,6 +204,12 @@ function PlayPageClient() {
 
   // 换源加载状态
   const [isVideoLoading, setIsVideoLoading] = useState(true);
+
+  // 正在播放 / 全屏：播着时隐藏底部导航、横幅按随机间隔弹；全屏时不弹横幅
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const hasPlayedRef = useRef(false);
+  const randomBannerTimerRef = useRef<NodeJS.Timeout | null>(null);
   const [videoLoadingStage, setVideoLoadingStage] = useState<
     'initing' | 'sourceChanging'
   >('initing');
@@ -1665,6 +1671,21 @@ function PlayPageClient() {
       // 第一帧开始播放也撤掉加载蒙层（canplay 未触发时的兜底）
       artPlayerRef.current.on('video:playing', () => {
         setIsVideoLoading(false);
+        hasPlayedRef.current = true;
+        setIsPlaying(true);
+      });
+
+      // 暂停 / 播完：恢复底部导航、停掉播放中横幅随机循环
+      artPlayerRef.current.on('video:pause', () => {
+        setIsPlaying(false);
+      });
+      artPlayerRef.current.on('video:ended', () => {
+        setIsPlaying(false);
+      });
+
+      // 全屏切换：全屏时绝不弹横幅，不遮视频
+      artPlayerRef.current.on('fullscreen', (state: boolean) => {
+        setIsFullscreen(!!state);
       });
 
       // 监听视频时间更新事件，实现跳过片头片尾
@@ -1768,6 +1789,57 @@ function PlayPageClient() {
       if (saveIntervalRef.current) {
         clearInterval(saveIntervalRef.current);
       }
+    };
+  }, []);
+
+  // 播放中横幅随机弹出：播着时横幅不常驻，隔一段随机时间弹出来一会儿再收回去；
+  // 全屏时绝不弹（不遮视频）；暂停 / 播完 / 切出页面时停掉循环、恢复常驻横幅。
+  useEffect(() => {
+    const clearTimer = () => {
+      if (randomBannerTimerRef.current) {
+        clearTimeout(randomBannerTimerRef.current);
+        randomBannerTimerRef.current = null;
+      }
+    };
+    if (!isPlaying || isFullscreen) {
+      clearTimer();
+      // 播过一次之后再停下（暂停 / 播完）才恢复常驻横幅；刚进页还没播过时不碰，
+      // 贴片流程里已经关了横幅，正在等激励广告。
+      if (!isPlaying && hasPlayedRef.current) {
+        void showBanner();
+      }
+      return clearTimer;
+    }
+    const random = (min: number, max: number) =>
+      min + Math.random() * (max - min);
+    // 藏一段随机时间再弹，露一会儿再收回去，如此循环
+    const loop = (hiddenMs: number) => {
+      randomBannerTimerRef.current = setTimeout(() => {
+        // 全屏时不弹视频上，过 5 秒再看
+        if (artPlayerRef.current?.fullscreen) {
+          loop(5000);
+          return;
+        }
+        void showBanner();
+        randomBannerTimerRef.current = setTimeout(() => {
+          void hideBanner();
+          loop(random(90000, 240000));
+        }, random(30000, 60000));
+      }, hiddenMs);
+    };
+    // 开播后先等一段随机时间（60–150 秒）再第一次弹
+    loop(random(60000, 150000));
+    return clearTimer;
+  }, [isPlaying, isFullscreen]);
+
+  // 切出播放页时停掉随机循环、恢复常驻横幅
+  useEffect(() => {
+    return () => {
+      if (randomBannerTimerRef.current) {
+        clearTimeout(randomBannerTimerRef.current);
+        randomBannerTimerRef.current = null;
+      }
+      void showBanner();
     };
   }, []);
 
@@ -1910,7 +1982,7 @@ function PlayPageClient() {
   }
 
   return (
-    <PageLayout activePath='/play'>
+    <PageLayout activePath='/play' hideBottomNav={isPlaying}>
       <div className='flex flex-col gap-3 py-4 px-5 lg:px-[3rem] 2xl:px-20'>
         {/* 第一行：影片标题 */}
         <div className='py-1'>
