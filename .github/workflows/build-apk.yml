@@ -41,6 +41,16 @@ jobs:
           npx cap add android
           npx cap sync android
 
+      # 2026-12-07 上架 Play 修：cap add 每次重建 android/ 工程，从不把
+      # assets/icon.png 生成到启动图标，线上 APK 里一直是 Capacitor 默认蓝斜杠标。
+      # 在 cap add/sync 之后、gradle 构建之前，用 PIL 把金麒麟生成到各密度
+      # mipmap + 自适应图标前景/底色。public/logo.png 是加载动画用的旧图标，别动。
+      - name: 生成启动图标（金麒麟）
+        run: |
+          python3 -m pip install --break-system-packages --quiet pillow
+          python3 native-updater/generate_icons.py
+          find android/app/src/main/res -name 'ic_launcher*' | sort
+
       - name: 接入 AppUpdater 原生插件
         run: |
           PLUGIN_DIR=android/app/src/main/java/com/moontv/updater
@@ -54,17 +64,23 @@ jobs:
       # 2026-11-26 根因：只拷到 ~/.android 不管用，AGP 每次都偷偷生成新 keystore，
       # v14/v15/v16 签名各不相同导致覆盖安装报签名冲突。改成显式 signingConfig
       # 指向仓库固定 keystore，每版签名强制一致；签名校验步会把关。
-      - name: 固定 debug 签名（显式 signingConfig）
+      # 2026-12-07 上架 Play 修：release 也配同一 keystore（assembleRelease /
+      # bundleRelease 要用），debug 行为不动。
+      - name: 固定签名（显式 signingConfig，debug + release）
         run: |
           cp keystore/debug.keystore android/app/debug.keystore
           python3 native-updater/patch_signing.py
           mkdir -p ~/.android
           cp keystore/debug.keystore ~/.android/debug.keystore
 
-      - name: 设置 versionCode
+      # 2026-12-07 上架 Play 修：以前只改 versionCode，versionName 一直是
+      # Capacitor 默认 "1.0"，安装器显示版本号 1.0。现与 app-version.json
+      # 保持一致（1.0.<run_number>）。
+      - name: 设置 versionCode 与 versionName
         run: |
           sed -i "s/versionCode [0-9][0-9]*/versionCode ${{ github.run_number }}/" android/app/build.gradle
-          grep -n "versionCode" android/app/build.gradle | head -3
+          sed -i "s/versionName \"[^\"]*\"/versionName \"1.0.${{ github.run_number }}\"/" android/app/build.gradle
+          grep -n "versionCode\|versionName" android/app/build.gradle | head -3
 
       - name: Setup JDK 21
         uses: actions/setup-java@v4
@@ -109,6 +125,47 @@ jobs:
             exit 1
           fi
 
+      # 2026-12-07 上架 Play 修：APK 里的启动图标必须是金麒麟（逐像素比对
+      # assets/icon.png），versionName 必须与 app-version.json 一致，否则失败。
+      - name: 校验启动图标与版本号
+        run: |
+          python3 native-updater/verify_apk.py android/app/build/outputs/apk/debug/app-debug.apk
+          AAPT="$ANDROID_HOME/build-tools/35.0.0/aapt2"
+          BADGING=$("$AAPT" dump badging android/app/build/outputs/apk/debug/app-debug.apk)
+          echo "$BADGING" | grep -E "versionCode|versionName"
+          VN=$(echo "$BADGING" | grep -o "versionName='[^']*'" | cut -d"'" -f2)
+          VC=$(echo "$BADGING" | grep -o "versionCode='[^']*'" | cut -d"'" -f2)
+          if [ "$VN" != "1.0.${{ github.run_number }}" ] || [ "$VC" != "${{ github.run_number }}" ]; then
+            echo "版本号不符：versionCode=$VC versionName=$VN，期望 1.0.${{ github.run_number }}"
+            exit 1
+          fi
+
+      # 2026-12-07 上架 Play 修：商店要 release 包，Play 要 AAB。用仓库固定
+      # keystore 签名（patch_signing.py 已同时配好 release signingConfig）。
+      # debug 流程不动，网站 public/kyrinMedia.apk 的站内分发保持走 debug 包。
+      - name: Build release APK 与 AAB
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleRelease bundleRelease --no-daemon
+
+      - name: 校验 AAB 签名（必须与仓库 keystore 一致）
+        run: |
+          AAB=android/app/build/outputs/bundle/release/app-release.aab
+          test -f "$AAB" || { echo "AAB 不存在：$AAB"; exit 1; }
+          ls -la "$AAB"
+          FP=$(keytool -printcert -jarfile "$AAB" 2>/dev/null | grep -i "SHA256" | head -1 | sed 's/.*SHA256:[[:space:]]*//')
+          echo "AAB SHA256 fingerprint: $FP"
+          EXPECTED="12:D3:54:9E:F7:15:5F:91:3B:63:72:F9:7E:6A:2C:DA:C4:2D:62:27:AB:EF:15:99:BE:05:E3:8D:74:18:A7:24"
+          if [ "$FP" != "$EXPECTED" ]; then
+            echo "AAB 签名与仓库 keystore 不一致，拒绝发布"
+            exit 1
+          fi
+
+      - name: 校验 AAB 启动图标（金麒麟）
+        run: |
+          python3 native-updater/verify_apk.py android/app/build/outputs/bundle/release/app-release.aab
+
       - name: 创建 Release 并上传 APK
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -148,4 +205,11 @@ jobs:
         with:
           name: kyrinMedia-debug-apk
           path: kyrinMedia.apk
+          if-no-files-found: error
+
+      - name: Upload AAB artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: kyrinMedia-release-aab
+          path: android/app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
