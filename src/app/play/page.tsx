@@ -205,11 +205,10 @@ function PlayPageClient() {
   // 换源加载状态
   const [isVideoLoading, setIsVideoLoading] = useState(true);
 
-  // 正在播放 / 全屏：播着时隐藏底部导航、横幅按随机间隔弹；全屏时不弹横幅
+  // 正在播放 / 全屏：非全屏播着时横幅常驻屏幕底部；全屏时隐藏横幅
   const [isPlaying, setIsPlaying] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const hasPlayedRef = useRef(false);
-  const randomBannerTimerRef = useRef<NodeJS.Timeout | null>(null);
   const [videoLoadingStage, setVideoLoadingStage] = useState<
     'initing' | 'sourceChanging'
   >('initing');
@@ -1675,7 +1674,7 @@ function PlayPageClient() {
         setIsPlaying(true);
       });
 
-      // 暂停 / 播完：恢复底部导航、停掉播放中横幅随机循环
+      // 暂停 / 播完：恢复底部导航、恢复常驻横幅
       artPlayerRef.current.on('video:pause', () => {
         setIsPlaying(false);
       });
@@ -1792,53 +1791,29 @@ function PlayPageClient() {
     };
   }, []);
 
-  // 播放中横幅随机弹出：播着时横幅不常驻，隔一段随机时间弹出来一会儿再收回去；
-  // 全屏时绝不弹（不遮视频）；暂停 / 播完 / 切出页面时停掉循环、恢复常驻横幅。
+  // 播放中横幅常驻底部（2026-12-07 用户定）：非全屏播着时横幅一直留在屏幕
+  // 底部；全屏时隐藏（不遮视频）；暂停 / 播完时恢复常驻横幅。
   useEffect(() => {
-    const clearTimer = () => {
-      if (randomBannerTimerRef.current) {
-        clearTimeout(randomBannerTimerRef.current);
-        randomBannerTimerRef.current = null;
-      }
-    };
-    if (!isPlaying || isFullscreen) {
-      clearTimer();
+    // 全屏时绝不弹横幅，不遮视频
+    if (isFullscreen) {
+      void hideBanner();
+      return;
+    }
+    if (!isPlaying) {
       // 播过一次之后再停下（暂停 / 播完）才恢复常驻横幅；刚进页还没播过时不碰，
       // 贴片流程里已经关了横幅，正在等激励广告。
-      if (!isPlaying && hasPlayedRef.current) {
+      if (hasPlayedRef.current) {
         void showBanner();
       }
-      return clearTimer;
+      return;
     }
-    const random = (min: number, max: number) =>
-      min + Math.random() * (max - min);
-    // 藏一段随机时间再弹，露一会儿再收回去，如此循环
-    const loop = (hiddenMs: number) => {
-      randomBannerTimerRef.current = setTimeout(() => {
-        // 全屏时不弹视频上，过 5 秒再看
-        if (artPlayerRef.current?.fullscreen) {
-          loop(5000);
-          return;
-        }
-        void showBanner();
-        randomBannerTimerRef.current = setTimeout(() => {
-          void hideBanner();
-          loop(random(90000, 240000));
-        }, random(30000, 60000));
-      }, hiddenMs);
-    };
-    // 开播后先等一段随机时间（60–150 秒）再第一次弹
-    loop(random(60000, 150000));
-    return clearTimer;
+    // 非全屏播着：横幅常驻屏幕底部
+    void showBanner();
   }, [isPlaying, isFullscreen]);
 
-  // 切出播放页时停掉随机循环、恢复常驻横幅
+  // 切出播放页时恢复常驻横幅
   useEffect(() => {
     return () => {
-      if (randomBannerTimerRef.current) {
-        clearTimeout(randomBannerTimerRef.current);
-        randomBannerTimerRef.current = null;
-      }
       void showBanner();
     };
   }, []);

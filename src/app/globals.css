@@ -175,6 +175,39 @@ div[data-media-provider] video {
   }
 }
 
+/* 弹幕输入行防截断（2026-12-07）：竖屏全屏时播放器只有 390px 左右宽，
+   弹幕插件的输入框在控制栏里是写死的 260px（全屏 400px）且不许收缩，
+   会把发送按钮和右边的设置/全屏图标挤出屏幕。改成可收缩：输入框缩，
+   发送按钮和右边图标一直在屏幕内。只在窄屏下改，桌面端不动。 */
+@media (max-width: 768px) {
+  .art-video-player .art-controls-center {
+    min-width: 0 !important;
+  }
+
+  .art-video-player .artplayer-plugin-danmuku {
+    min-width: 0 !important;
+  }
+
+  .art-video-player .artplayer-plugin-danmuku > :not(.apd-emitter) {
+    flex-shrink: 0 !important;
+  }
+
+  .art-video-player
+    .art-controls-center
+    .artplayer-plugin-danmuku
+    .apd-emitter,
+  .art-video-player.art-fullscreen
+    .artplayer-plugin-danmuku
+    .apd-emitter,
+  .art-video-player.art-fullscreen-web
+    .artplayer-plugin-danmuku
+    .apd-emitter {
+    width: auto !important;
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+  }
+}
+
 /* App 内（Capacitor）：顶栏避开系统状态栏，解决 Android 15 强制全面屏下顶栏被盖住点不到的问题 */
 .capacitor-app .mobile-header-safe {
   padding-top: env(safe-area-inset-top);
