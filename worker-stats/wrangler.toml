@@ -1,0 +1,10 @@
+name = "kyrinmedia-stats"
+main = "src/index.js"
+compatibility_date = "2026-12-07"
+
+# KV namespace：部署时先在 Cloudflare 后台建一个名 kyrinmedia-stats 的
+# KV namespace，再把它的 id 填到下面（Dashboard 部署方式不需要改这里，
+# 在 Worker 设置里绑定即可；wrangler 命令行部署才需要 id）。
+[[kv_namespaces]]
+binding = "STATS_KV"
+id = "<部署后填 KV namespace id>"
