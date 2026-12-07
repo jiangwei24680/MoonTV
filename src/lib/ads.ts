@@ -57,7 +57,8 @@ const BANNER_BOTTOM_MARGIN = 0;
 // 插屏展示安全超时：防止展示回调丢失时拖住播放
 const INTERSTITIAL_SHOW_TIMEOUT_MS = 180 * 1000;
 // 激励插屏预加载超时：拉不到广告时不拖住播放，退回 IMA 贴片
-const REWARDED_PREPARE_TIMEOUT_MS = 10 * 1000;
+// 2026-12-07 Hook 定：等 30 秒再退回，收益优先
+const REWARDED_PREPARE_TIMEOUT_MS = 30 * 1000;
 // 激励插屏展示安全超时：防止关闭回调丢失时拖住播放
 const REWARDED_SHOW_TIMEOUT_MS = 120 * 1000;
 
